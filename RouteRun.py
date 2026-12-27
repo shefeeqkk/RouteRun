@@ -718,6 +718,37 @@ def show_about():
 
     ctk.CTkLabel(
         scroll,
+        text="What's New in v2.0",
+        font=("Segoe UI", 14, "bold"),
+        text_color=ACCENT_BLUE,
+    ).pack(anchor="w", pady=(0, 6))
+
+    whats_new_frame = ctk.CTkFrame(
+        scroll,
+        fg_color=CARD_BG,
+        border_color=BORDER_COLOR,
+        border_width=1,
+        corner_radius=10,
+    )
+    whats_new_frame.pack(fill="x", pady=(0, 12))
+    ctk.CTkLabel(
+        whats_new_frame,
+        text=(
+            "• New RouteRun logo, window icon, and modern card-based UI\n"
+            "• Built-in Light / Dark theme toggle\n"
+            "• Live progress bar, device counter, and collapsible execution log\n"
+            "• Password Show/Hide toggles, line counts, and Clear buttons\n"
+            "• One-click Open Output Folder button\n"
+            "• Thread-safe UI updates and automatic CSV / SSH cleanup"
+        ),
+        wraplength=455,
+        justify="left",
+        font=("Segoe UI", 11),
+        text_color=TEXT_MUTED,
+    ).pack(anchor="w", padx=12, pady=10)
+
+    ctk.CTkLabel(
+        scroll,
         text="Quick Guide",
         font=("Segoe UI", 14, "bold"),
         text_color=ACCENT_BLUE,
@@ -743,7 +774,7 @@ def show_about():
             "• Session logs are saved in the output/ folder.",
         ),
         (
-            "4. Disable Pagination (Tejas only)",
+            "4. Disable Pagination (Tejas devices only)",
             "• Runs 'set cli pagination off' before your commands to avoid truncated output.\n"
             "• Requires write access on the device account.",
         ),
