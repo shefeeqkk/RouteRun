@@ -1,0 +1,24 @@
+# Output logs & exported CSVs (may contain device IPs/session output)
+output/
+*.csv
+session_log_*.txt
+
+# Build artifacts & releases
+build/
+dist/
+*.zip
+Automation tool v1.2/
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# OS / editor metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
