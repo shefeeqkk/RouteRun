@@ -1,5 +1,7 @@
 import customtkinter as ctk
 from netmiko import ConnectHandler
+from netmiko.ssh_autodetect import SSHDetect
+from netmiko.ssh_dispatcher import CLASS_MAPPER_BASE
 from PIL import Image
 import csv
 import os
@@ -10,11 +12,100 @@ import threading
 
 # ---------------- APP METADATA ----------------
 APP_NAME = "RouteRun"
-APP_VERSION = "v2.0"
+APP_VERSION = "v2.1"
 APP_SUBTITLE = "Fast SSH command automation across network devices & jump hosts"
 
 DEVICES_PLACEHOLDER = "Enter device IPs (one per line)"
 COMMANDS_PLACEHOLDER = "Enter commands (one per line)"
+
+# ---------------- DEVICE TYPES & VENDOR HELPERS ----------------
+POPULAR_DEVICE_TYPES = [
+    "autodetect",
+    "linux",
+    "tejas",
+    "cisco_ios",
+    "cisco_xe",
+    "cisco_xr",
+    "cisco_nxos",
+    "nokia_sros",
+    "nokia_srl",
+    "nokia_isam",
+    "juniper_junos",
+    "arista_eos",
+    "huawei",
+    "hp_comware",
+    "fortinet",
+    "paloalto_panos",
+    "mikrotik_routeros",
+]
+
+_netmiko_drivers = sorted(CLASS_MAPPER_BASE.keys())
+ALL_DEVICE_TYPES = POPULAR_DEVICE_TYPES + [
+    d for d in _netmiko_drivers if d not in POPULAR_DEVICE_TYPES
+]
+
+FRIENDLY_DEVICE_NAMES = {
+    "autodetect": "Auto Detect",
+    "linux": "Linux",
+    "tejas": "Tejas",
+    "cisco_ios": "Cisco IOS",
+    "cisco_xe": "Cisco IOS-XE",
+    "cisco_xr": "Cisco IOS-XR",
+    "cisco_nxos": "Cisco NX-OS",
+    "cisco_asa": "Cisco ASA",
+    "cisco_ftd": "Cisco FTD",
+    "cisco_wlc": "Cisco WLC",
+    "nokia_sros": "Nokia SR OS",
+    "nokia_srl": "Nokia SR Linux",
+    "nokia_isam": "Nokia ISAM",
+    "alcatel_sros": "Alcatel SR OS",
+    "juniper_junos": "Juniper JunOS",
+    "arista_eos": "Arista EOS",
+    "huawei": "Huawei VRP",
+    "hp_comware": "HP Comware",
+    "hp_procurve": "HP ProCurve",
+    "fortinet": "Fortinet FortiOS",
+    "paloalto_panos": "Palo Alto PAN-OS",
+    "mikrotik_routeros": "MikroTik RouterOS",
+    "dell_os10": "Dell OS10",
+    "extreme_exos": "Extreme EXOS",
+    "f5_ltm": "F5 BIG-IP LTM",
+    "aruba_aoscx": "Aruba AOS-CX",
+}
+
+
+def format_device_type(dt):
+    if dt in FRIENDLY_DEVICE_NAMES:
+        return f"{FRIENDLY_DEVICE_NAMES[dt]} ({dt})"
+    pretty = dt.replace("_", " ").title()
+    return f"{pretty} ({dt})"
+
+
+def get_paging_commands(device_type):
+    dt = (device_type or "").lower()
+    if dt == "tejas":
+        return ["config terminal", "set cli pagination off", "exit"]
+    if dt.startswith("cisco_") or dt.startswith("arista_") or dt.startswith("aruba_") or dt.startswith("dell_os") or dt in ("brocade_fastiron", "ruckus_fastiron"):
+        return ["terminal length 0"]
+    if dt in ("nokia_sros", "alcatel_sros"):
+        return ["environment no more"]
+    if dt == "nokia_srl":
+        return ["environment cli-engine type basic"]
+    if dt.startswith("juniper"):
+        return ["set cli screen-length 0"]
+    if dt.startswith("huawei") or dt in ("hp_comware", "h3c"):
+        return ["screen-length 0 temporary"]
+    if dt == "hp_procurve":
+        return ["no page"]
+    if dt == "paloalto_panos":
+        return ["set cli pager off"]
+    if dt == "fortinet":
+        return ["config system console", "set output standard", "end"]
+    if dt == "extreme_exos":
+        return ["disable clipaging"]
+    if dt == "nokia_isam":
+        return ["environment inhibit-alarms", "environment print no-more"]
+    return []
 
 # ---------------- COLOR PALETTE (LIGHT, DARK) ----------------
 BG_COLOR = ("#F1F5F9", "#0B1120")
@@ -186,7 +277,21 @@ def open_output_folder():
 
 
 # ---------------- MAIN EXECUTION FUNCTION ----------------
-def run_commands(username, password, commands, devices, mode, jump_mode, jump_host, jump_user, jump_pass, disable_pag):
+def run_commands(
+    username,
+    password,
+    commands,
+    devices,
+    mode,
+    jump_mode,
+    jump_host,
+    jump_user,
+    jump_pass,
+    disable_pag,
+    device_type,
+    ssh_port,
+    enable_secret,
+):
     global current_connection, stop_requested
     failed_devices = []
     file = None
@@ -200,7 +305,10 @@ def run_commands(username, password, commands, devices, mode, jump_mode, jump_ho
 
     set_status("Starting execution...", WARNING_COLOR)
     set_progress(0.0, f"0 / {total_devices} devices")
-    append_log(f"Started {mode.upper()} run ({jump_mode.upper()}) on {total_devices} device(s), {len(commands)} command(s).")
+    append_log(
+        f"Started {mode.upper()} run ({jump_mode.upper()}, type={device_type}, port={ssh_port}) "
+        f"on {total_devices} device(s), {len(commands)} command(s)."
+    )
 
     try:
         # CSV only for data mode
@@ -258,11 +366,41 @@ def run_commands(username, password, commands, devices, mode, jump_mode, jump_ho
             try:
                 # DIRECT SSH
                 if jump_mode == "direct":
+                    effective_vendor = device_type
+                    netmiko_type = "linux" if device_type == "tejas" else device_type
+
+                    if device_type == "autodetect":
+                        append_log(f"[DIRECT] Auto-detecting device type for {host}...")
+                        set_status(f"Detecting OS on {host}...", WARNING_COLOR)
+                        detect_params = {
+                            "device_type": "autodetect",
+                            "host": host,
+                            "username": username,
+                            "password": password,
+                            "port": ssh_port,
+                            "timeout": 30,
+                            "banner_timeout": 30,
+                            "auth_timeout": 30,
+                        }
+                        if enable_secret:
+                            detect_params["secret"] = enable_secret
+                        guesser = SSHDetect(**detect_params)
+                        best_match = guesser.autodetect()
+                        if best_match:
+                            netmiko_type = best_match
+                            effective_vendor = best_match
+                            append_log(f"[DIRECT] Detected {host} as '{best_match}'.")
+                        else:
+                            netmiko_type = "linux"
+                            effective_vendor = "linux"
+                            append_log(f"[DIRECT] Could not detect {host}; falling back to 'linux'.")
+
                     device = {
-                        "device_type": "linux",
+                        "device_type": netmiko_type,
                         "host": host,
                         "username": username,
                         "password": password,
+                        "port": ssh_port,
                         "session_log": os.path.join(
                             output_dir,
                             f"session_log_{sanitize_filename(host)}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt",
@@ -272,41 +410,62 @@ def run_commands(username, password, commands, devices, mode, jump_mode, jump_ho
                         "auth_timeout": 30,
                         "fast_cli": False,
                     }
+                    if enable_secret:
+                        device["secret"] = enable_secret
 
-                    append_log(f"[DIRECT] Connecting to {host}...")
+                    append_log(f"[DIRECT] Connecting to {host} ({netmiko_type})...")
                     connection = ConnectHandler(**device)
                     with connection_lock:
                         current_connection = connection
                     append_log(f"[DIRECT] Connected to {host}.")
 
+                    is_shell_like = effective_vendor in ("linux", "tejas")
+
+                    if enable_secret and not is_shell_like:
+                        try:
+                            connection.enable()
+                            append_log(f"[DIRECT] Entered enable mode on {host}.")
+                        except Exception as en_err:
+                            append_log(f"[DIRECT] Enable mode note on {host}: {get_brief_error(en_err)}")
+
                     if disable_pag:
-                        append_log(f"[DIRECT] Disabling pagination on {host}")
-                        connection.send_command_timing("config terminal")
-                        connection.send_command_timing("set cli pagination off")
-                        connection.send_command_timing("exit")
+                        paging_cmds = get_paging_commands(effective_vendor)
+                        if paging_cmds:
+                            append_log(f"[DIRECT] Disabling pagination on {host} ({effective_vendor})")
+                            for p_cmd in paging_cmds:
+                                connection.send_command_timing(p_cmd)
 
-                    for cmd_idx, cmd in enumerate(commands, start=1):
-                        if stop_requested:
-                            raise Exception("Execution terminated by user.")
-                        set_status(f"{host}: running command {cmd_idx}/{len(commands)}", ACCENT_BLUE)
-                        append_log(f"[DIRECT] {host} -> {cmd}")
-                        output = connection.send_command_timing(cmd)
+                    if mode == "config" and not is_shell_like:
+                        set_status(f"{host}: pushing {len(commands)} config command(s)...", ACCENT_BLUE)
+                        append_log(f"[DIRECT] {host} -> send_config_set ({len(commands)} command(s))")
+                        connection.send_config_set(commands)
+                    else:
+                        for cmd_idx, cmd in enumerate(commands, start=1):
+                            if stop_requested:
+                                raise Exception("Execution terminated by user.")
+                            set_status(f"{host}: running command {cmd_idx}/{len(commands)}", ACCENT_BLUE)
+                            append_log(f"[DIRECT] {host} -> {cmd}")
+                            if is_shell_like:
+                                output = connection.send_command_timing(cmd)
+                            else:
+                                output = connection.send_command(cmd)
 
-                        clean_output = "\n".join(
-                            l.strip() for l in output.splitlines() if l.strip()
-                        )
+                            clean_output = "\n".join(
+                                l.strip() for l in output.splitlines() if l.strip()
+                            )
 
-                        if mode == "data":
-                            writer.writerow([
-                                host, cmd, clean_output,
-                                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                            ])
+                            if mode == "data":
+                                writer.writerow([
+                                    host, cmd, clean_output,
+                                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                ])
 
                 # JUMP SERVER SSH
                 else:
+                    ssh_cmd = f"ssh -p {ssh_port} {username}@{host}" if ssh_port != 22 else f"ssh {username}@{host}"
                     append_log(f"[JUMP] Hopping to {host}...")
                     set_status(f"Connecting to {host} via {jump_host}...", ACCENT_BLUE)
-                    connect_output = net_connect.send_command_timing(f"ssh {username}@{host}")
+                    connect_output = net_connect.send_command_timing(ssh_cmd)
 
                     if "yes/no" in connect_output.lower():
                         connect_output = net_connect.send_command_timing("yes")
@@ -322,11 +481,20 @@ def run_commands(username, password, commands, devices, mode, jump_mode, jump_ho
                     hop_connected = True
                     append_log(f"[JUMP] Connected to {host}.")
 
+                    if enable_secret and device_type not in ("linux", "tejas"):
+                        en_out = net_connect.send_command_timing("enable")
+                        if "password" in en_out.lower():
+                            net_connect.send_command_timing(enable_secret)
+                            append_log(f"[JUMP] Sent enable secret on {host}.")
+
                     if disable_pag:
-                        append_log(f"[JUMP] Disabling pagination on {host}")
-                        net_connect.send_command_timing("config terminal")
-                        net_connect.send_command_timing("set cli pagination off")
-                        net_connect.send_command_timing("exit")
+                        paging_cmds = get_paging_commands(device_type)
+                        if paging_cmds:
+                            append_log(f"[JUMP] Disabling pagination on {host} ({device_type})")
+                            for p_cmd in paging_cmds:
+                                net_connect.send_command_timing(p_cmd)
+                        elif device_type == "autodetect":
+                            append_log(f"[JUMP] Tip: select a specific vendor for automatic pagination disable on jump hops.")
 
                     for cmd_idx, cmd in enumerate(commands, start=1):
                         if stop_requested:
@@ -432,6 +600,8 @@ def start_thread():
 
     username = entry_username.get().strip()
     password = entry_password.get().strip()
+    enable_secret = entry_secret.get().strip()
+    port_raw = entry_port.get().strip() or "22"
     commands = get_clean_lines(textbox_commands, COMMANDS_PLACEHOLDER)
     devices = get_clean_lines(textbox_devices, DEVICES_PLACEHOLDER)
 
@@ -439,8 +609,17 @@ def start_thread():
         show_error_dialog("Please fill in SSH credentials, target device IPs, and commands.")
         return
 
+    try:
+        ssh_port = int(port_raw)
+        if not (1 <= ssh_port <= 65535):
+            raise ValueError()
+    except ValueError:
+        show_error_dialog("SSH Port must be a valid number between 1 and 65535.")
+        return
+
     mode = mode_var.get()
     jump_mode = jump_var.get()
+    device_type = device_type_var.get()
     jump_host = ""
     jump_user = ""
     jump_pass = ""
@@ -470,7 +649,21 @@ def start_thread():
     disable_pag = disable_pag_var.get()
     thread = threading.Thread(
         target=run_commands,
-        args=(username, password, commands, devices, mode, jump_mode, jump_host, jump_user, jump_pass, disable_pag),
+        args=(
+            username,
+            password,
+            commands,
+            devices,
+            mode,
+            jump_mode,
+            jump_host,
+            jump_user,
+            jump_pass,
+            disable_pag,
+            device_type,
+            ssh_port,
+            enable_secret,
+        ),
         daemon=True,
     )
     thread.start()
@@ -806,7 +999,7 @@ def show_about():
 
     ctk.CTkLabel(
         scroll,
-        text="Developed by Shefeeq K K  •  MIT License",
+        text="Developed by Shefeeq K K  •  Powered by Netmiko  •  MIT License",
         font=("Segoe UI", 11, "bold"),
         text_color=ACCENT_BLUE,
     ).pack(pady=(8, 4))
@@ -854,8 +1047,115 @@ if os.path.exists(logo_path):
 # State variables
 mode_var = ctk.StringVar(value="data")
 jump_var = ctk.StringVar(value="direct")
+device_type_var = ctk.StringVar(value="autodetect")
 disable_pag_var = ctk.BooleanVar(value=False)
 log_expanded_var = ctk.BooleanVar(value=False)
+
+
+def open_device_type_picker():
+    picker = ctk.CTkToplevel(app)
+    picker.title(f"Select Device Type ({len(ALL_DEVICE_TYPES)} supported)")
+    picker.geometry("420x460")
+    picker.resizable(False, False)
+    picker.grab_set()
+    picker.configure(fg_color=BG_COLOR)
+
+    ctk.CTkLabel(
+        picker,
+        text="Select Router / Device Type",
+        font=("Segoe UI", 15, "bold"),
+        text_color=TEXT_COLOR,
+    ).pack(anchor="w", padx=16, pady=(14, 6))
+
+    search_entry = ctk.CTkEntry(
+        picker,
+        placeholder_text="Search (e.g. cisco, nokia, juniper, linux)...",
+        height=36,
+        fg_color=ENTRY_BG,
+        border_color=BORDER_COLOR,
+        text_color=TEXT_COLOR,
+        placeholder_text_color=TEXT_MUTED,
+        corner_radius=8,
+    )
+    search_entry.pack(fill="x", padx=16, pady=(0, 8))
+
+    count_lbl = ctk.CTkLabel(
+        picker,
+        text=f"Showing {len(ALL_DEVICE_TYPES)} device types",
+        font=("Segoe UI", 10),
+        text_color=TEXT_MUTED,
+    )
+    count_lbl.pack(anchor="w", padx=18, pady=(0, 4))
+
+    list_frame = ctk.CTkScrollableFrame(
+        picker,
+        fg_color=CARD_BG,
+        border_color=BORDER_COLOR,
+        border_width=1,
+        corner_radius=10,
+    )
+    list_frame.pack(expand=True, fill="both", padx=16, pady=(0, 14))
+
+    current_matches = []
+
+    def select_type(dt):
+        device_type_var.set(dt)
+        btn_device_type.configure(text=f"{format_device_type(dt)}  ▾")
+        picker.destroy()
+
+    def render_list(event=None):
+        nonlocal current_matches
+        query = search_entry.get().strip().lower()
+        for widget in list_frame.winfo_children():
+            widget.destroy()
+
+        if query:
+            matches = [
+                d for d in ALL_DEVICE_TYPES
+                if query in d.lower() or query in format_device_type(d).lower()
+            ]
+        else:
+            matches = list(ALL_DEVICE_TYPES)
+
+        current_matches = matches
+        count_lbl.configure(
+            text=f"Showing {len(matches)} matching device type{'s' if len(matches) != 1 else ''}"
+            + (" (top 80 shown — type to narrow)" if len(matches) > 80 and not query else "")
+        )
+
+        selected = device_type_var.get()
+        display_items = matches[:80] if not query else matches
+        if not display_items:
+            ctk.CTkLabel(
+                list_frame,
+                text="No matching device types found.",
+                font=("Segoe UI", 12),
+                text_color=TEXT_MUTED,
+            ).pack(pady=24)
+            return
+
+        for dt in display_items:
+            is_selected = dt == selected
+            btn = ctk.CTkButton(
+                list_frame,
+                text=format_device_type(dt),
+                anchor="w",
+                height=32,
+                font=("Segoe UI", 12, "bold" if is_selected else "normal"),
+                fg_color=SUBTLE_BG if is_selected else "transparent",
+                hover_color=SUBTLE_BG,
+                text_color=ACCENT_BLUE if is_selected else TEXT_COLOR,
+                corner_radius=6,
+                command=lambda v=dt: select_type(v),
+            )
+            btn.pack(fill="x", padx=4, pady=1)
+
+    search_entry.bind("<KeyRelease>", render_list)
+    search_entry.bind("<Return>", lambda e: current_matches and select_type(current_matches[0]))
+    picker.bind("<Escape>", lambda e: picker.destroy())
+
+    render_list()
+    picker.after(80, lambda: search_entry.winfo_exists() and search_entry.focus_set())
 
 
 # ---------------- CALLBACKS ----------------
@@ -1003,16 +1303,18 @@ config_frame = ctk.CTkFrame(
 )
 config_frame.pack(pady=(0, 8), padx=20, fill="x")
 
-config_frame.grid_columnconfigure(0, weight=1)
-config_frame.grid_columnconfigure(1, weight=1)
+config_frame.grid_columnconfigure(0, weight=2)
+config_frame.grid_columnconfigure(1, weight=2)
+config_frame.grid_columnconfigure(2, weight=2)
+config_frame.grid_columnconfigure(3, weight=1)
 
-# SSH Username
+# Row 0-1: Username | Password | Enable Secret | SSH Port
 ctk.CTkLabel(
     config_frame,
     text="SSH Username",
     text_color=TEXT_COLOR,
     font=("Segoe UI", 11, "bold"),
-).grid(row=0, column=0, padx=16, pady=(12, 3), sticky="w")
+).grid(row=0, column=0, padx=(16, 8), pady=(12, 3), sticky="w")
 entry_username = ctk.CTkEntry(
     config_frame,
     placeholder_text="Enter username",
@@ -1023,7 +1325,7 @@ entry_username = ctk.CTkEntry(
     placeholder_text_color=TEXT_MUTED,
     corner_radius=8,
 )
-entry_username.grid(row=1, column=0, padx=16, pady=(0, 10), sticky="ew")
+entry_username.grid(row=1, column=0, padx=(16, 8), pady=(0, 10), sticky="ew")
 
 # SSH Password with Show/Hide toggle
 ctk.CTkLabel(
@@ -1031,9 +1333,9 @@ ctk.CTkLabel(
     text="SSH Password",
     text_color=TEXT_COLOR,
     font=("Segoe UI", 11, "bold"),
-).grid(row=0, column=1, padx=16, pady=(12, 3), sticky="w")
+).grid(row=0, column=1, padx=8, pady=(12, 3), sticky="w")
 pass_row = ctk.CTkFrame(config_frame, fg_color="transparent")
-pass_row.grid(row=1, column=1, padx=16, pady=(0, 10), sticky="ew")
+pass_row.grid(row=1, column=1, padx=8, pady=(0, 10), sticky="ew")
 pass_row.grid_columnconfigure(0, weight=1)
 
 entry_password = ctk.CTkEntry(
@@ -1052,16 +1354,97 @@ entry_password.grid(row=0, column=0, sticky="ew")
 btn_toggle_pass = ctk.CTkButton(
     pass_row,
     text="Show",
-    width=54,
+    width=48,
     height=36,
-    font=("Segoe UI", 11),
+    font=("Segoe UI", 10),
     fg_color=BTN_GHOST_BG,
     hover_color=BTN_GHOST_HOVER,
     text_color=TEXT_COLOR,
     corner_radius=8,
     command=lambda: toggle_password(entry_password, btn_toggle_pass),
 )
-btn_toggle_pass.grid(row=0, column=1, padx=(6, 0))
+btn_toggle_pass.grid(row=0, column=1, padx=(5, 0))
+
+# Enable Secret (optional)
+ctk.CTkLabel(
+    config_frame,
+    text="Enable Secret (optional)",
+    text_color=TEXT_COLOR,
+    font=("Segoe UI", 11, "bold"),
+).grid(row=0, column=2, padx=8, pady=(12, 3), sticky="w")
+secret_row = ctk.CTkFrame(config_frame, fg_color="transparent")
+secret_row.grid(row=1, column=2, padx=8, pady=(0, 10), sticky="ew")
+secret_row.grid_columnconfigure(0, weight=1)
+
+entry_secret = ctk.CTkEntry(
+    secret_row,
+    show="*",
+    placeholder_text="Cisco / Arista etc.",
+    height=36,
+    fg_color=ENTRY_BG,
+    border_color=BORDER_COLOR,
+    text_color=TEXT_COLOR,
+    placeholder_text_color=TEXT_MUTED,
+    corner_radius=8,
+)
+entry_secret.grid(row=0, column=0, sticky="ew")
+
+btn_toggle_secret = ctk.CTkButton(
+    secret_row,
+    text="Show",
+    width=48,
+    height=36,
+    font=("Segoe UI", 10),
+    fg_color=BTN_GHOST_BG,
+    hover_color=BTN_GHOST_HOVER,
+    text_color=TEXT_COLOR,
+    corner_radius=8,
+    command=lambda: toggle_password(entry_secret, btn_toggle_secret),
+)
+btn_toggle_secret.grid(row=0, column=1, padx=(5, 0))
+
+# SSH Port
+ctk.CTkLabel(
+    config_frame,
+    text="SSH Port",
+    text_color=TEXT_COLOR,
+    font=("Segoe UI", 11, "bold"),
+).grid(row=0, column=3, padx=(8, 16), pady=(12, 3), sticky="w")
+entry_port = ctk.CTkEntry(
+    config_frame,
+    placeholder_text="22",
+    height=36,
+    fg_color=ENTRY_BG,
+    border_color=BORDER_COLOR,
+    text_color=TEXT_COLOR,
+    placeholder_text_color=TEXT_MUTED,
+    corner_radius=8,
+)
+entry_port.grid(row=1, column=3, padx=(8, 16), pady=(0, 10), sticky="ew")
+entry_port.insert(0, "22")
+
+# Row 2-3: Device Type (searchable picker) | Execution Mode | Connection Type
+ctk.CTkLabel(
+    config_frame,
+    text=f"Device Type ({len(ALL_DEVICE_TYPES)} Netmiko drivers)",
+    text_color=TEXT_COLOR,
+    font=("Segoe UI", 11, "bold"),
+).grid(row=2, column=0, columnspan=2, padx=(16, 8), pady=(2, 3), sticky="w")
+btn_device_type = ctk.CTkButton(
+    config_frame,
+    text=f"{format_device_type(device_type_var.get())}  ▾",
+    command=open_device_type_picker,
+    anchor="w",
+    height=36,
+    fg_color=ENTRY_BG,
+    hover_color=SUBTLE_BG,
+    border_color=BORDER_COLOR,
+    border_width=1,
+    text_color=TEXT_COLOR,
+    font=("Segoe UI", 12),
+    corner_radius=8,
+)
+btn_device_type.grid(row=3, column=0, columnspan=2, padx=(16, 8), pady=(0, 14), sticky="ew")
 
 # Execution Mode
 ctk.CTkLabel(
@@ -1069,7 +1452,7 @@ ctk.CTkLabel(
     text="Execution Mode",
     text_color=TEXT_COLOR,
     font=("Segoe UI", 11, "bold"),
-).grid(row=2, column=0, padx=16, pady=(2, 3), sticky="w")
+).grid(row=2, column=2, padx=8, pady=(2, 3), sticky="w")
 mode_dropdown = ctk.CTkOptionMenu(
     config_frame,
     values=["Data Collection Mode", "Config Push Mode"],
@@ -1084,7 +1467,7 @@ mode_dropdown = ctk.CTkOptionMenu(
     text_color="#FFFFFF",
     corner_radius=8,
 )
-mode_dropdown.grid(row=3, column=0, padx=16, pady=(0, 14), sticky="ew")
+mode_dropdown.grid(row=3, column=2, padx=8, pady=(0, 14), sticky="ew")
 mode_dropdown.set("Data Collection Mode")
 
 # Connection Type
@@ -1093,7 +1476,7 @@ ctk.CTkLabel(
     text="Connection Type",
     text_color=TEXT_COLOR,
     font=("Segoe UI", 11, "bold"),
-).grid(row=2, column=1, padx=16, pady=(2, 3), sticky="w")
+).grid(row=2, column=3, padx=(8, 16), pady=(2, 3), sticky="w")
 jump_dropdown = ctk.CTkOptionMenu(
     config_frame,
     values=["Direct SSH", "Via Jump Server"],
@@ -1108,7 +1491,7 @@ jump_dropdown = ctk.CTkOptionMenu(
     text_color="#FFFFFF",
     corner_radius=8,
 )
-jump_dropdown.grid(row=3, column=1, padx=16, pady=(0, 14), sticky="ew")
+jump_dropdown.grid(row=3, column=3, padx=(8, 16), pady=(0, 14), sticky="ew")
 jump_dropdown.set("Direct SSH")
 
 # ---------------- JUMP SERVER CARD (COLLAPSIBLE) ----------------
@@ -1311,7 +1694,7 @@ textbox_commands.pack(expand=True, fill="both", padx=16, pady=(0, 6))
 
 chk_disable_pag = ctk.CTkCheckBox(
     commands_frame,
-    text="Disable Pagination (Tejas devices only)",
+    text="Disable Pagination (auto-selected per vendor)",
     variable=disable_pag_var,
     font=("Segoe UI", 11),
     text_color=TEXT_MUTED,
@@ -1474,5 +1857,12 @@ log_textbox = ctk.CTkTextbox(
     state="disabled",
 )
 log_textbox.pack(fill="x")
+
+ctk.CTkLabel(
+    scroll_container,
+    text=f"Powered by Netmiko  •  {APP_NAME} {APP_VERSION}",
+    text_color=TEXT_MUTED,
+    font=("Segoe UI", 10),
+).pack(pady=(0, 12))
 
 app.mainloop()

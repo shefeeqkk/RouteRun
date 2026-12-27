@@ -9,7 +9,8 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v2.0-1E88E5" />
+  <img alt="Version" src="https://img.shields.io/badge/version-v2.1-1E88E5" />
+  <img alt="Powered by Netmiko" src="https://img.shields.io/badge/powered%20by-Netmiko-0EA5E9" />
   <img alt="Python" src="https://img.shields.io/badge/python-3.10%2B-3776AB" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-green" />
 </p>
@@ -22,7 +23,8 @@
 
 ## Features
 
-- **Direct SSH & Jump Server Support** — Connect directly to target devices or authenticate once to a bastion host and hop to each node.
+- **177 Multi-Vendor Device Types** — Searchable picker supporting all Netmiko drivers (`cisco_ios`, `cisco_xe`, `cisco_xr`, `cisco_nxos`, `nokia_sros`, `nokia_srl`, `juniper_junos`, `arista_eos`, `huawei`, `hp_comware`, `fortinet`, `paloalto_panos`, `linux`, `tejas`, and more) plus **`autodetect`**.
+- **Vendor-Aware Config Push & Paging** — Uses `send_config_set()` in Direct SSH Config Push mode, supports optional **Enable Secret** & custom **SSH Port**, and automatically disables pagination per vendor on both Direct and Jump hops.
 - **Data Collection & Config Push Modes** — Export command outputs to timestamped UTF-8 CSV files or push live configuration commands with full session logs.
 - **Modern Light / Dark UI** — Crisp card-based layout with a built-in Light/Dark theme toggle.
 - **Live Progress & Execution Log** — Real-time progress bar, device counter, and collapsible timestamped log console.
@@ -72,4 +74,4 @@ Session logs and CSV exports inside `output/` may contain sensitive network topo
 
 ## License
 
-Licensed under the [MIT License](LICENSE). Developed by **Shefeeq K K**.
+Licensed under the [MIT License](LICENSE). Developed by **Shefeeq K K** — **Powered by [Netmiko](https://github.com/ktbyers/netmiko)**.
