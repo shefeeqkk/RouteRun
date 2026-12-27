@@ -34,7 +34,7 @@
 ### Run from source
 
 ```bash
-git clone https://github.com/<your-username>/RouteRun.git
+git clone https://github.com/shefeeqkk/RouteRun.git
 cd RouteRun
 python -m pip install -r requirements.txt
 python RouteRun.py
