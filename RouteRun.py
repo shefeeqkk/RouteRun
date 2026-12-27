@@ -967,9 +967,11 @@ def show_about():
             "• Session logs are saved in the output/ folder.",
         ),
         (
-            "4. Disable Pagination (Tejas devices only)",
-            "• Runs 'set cli pagination off' before your commands to avoid truncated output.\n"
-            "• Requires write access on the device account.",
+            "4. Disable Pagination (Multi-Vendor)",
+            "• Automatically sends the right paging command for the selected vendor "
+            "(Cisco, Nokia, Juniper, Arista, Huawei, HP, Fortinet, Palo Alto, Tejas, etc.) "
+            "on both Direct SSH and Jump Server hops.\n"
+            "• Note: For Tejas devices, write access is required to disable pagination.",
         ),
     ]
 
@@ -1426,7 +1428,7 @@ entry_port.insert(0, "22")
 # Row 2-3: Device Type (searchable picker) | Execution Mode | Connection Type
 ctk.CTkLabel(
     config_frame,
-    text=f"Device Type ({len(ALL_DEVICE_TYPES)} Netmiko drivers)",
+    text="Router / Device Type",
     text_color=TEXT_COLOR,
     font=("Segoe UI", 11, "bold"),
 ).grid(row=2, column=0, columnspan=2, padx=(16, 8), pady=(2, 3), sticky="w")
